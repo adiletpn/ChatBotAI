@@ -349,12 +349,12 @@ def _has_page(doc: dict, chunk: dict) -> bool:
     return pdfview.supported(doc)
 
 
-def _highlight(pdf, chunk: dict, query: str, page_no: int):
-    """Подсвечивает жёлтым строки страницы, на которых основан ответ; возвращает эту страницу."""
+def matched_lines(page, chunk: dict, query: str) -> list:
+    """Прямоугольники строк страницы, на которых основан ответ."""
     import pymupdf
 
-    page = pdf[page_no - 1]
     targets = _key_lines(chunk["text"], query)
+    rects = []
     for block in page.get_text("dict").get("blocks", []):
         for line in block.get("lines", []):
             line_text = "".join(span["text"] for span in line.get("spans", []))
@@ -362,9 +362,21 @@ def _highlight(pdf, chunk: dict, query: str, page_no: int):
             if len(tokens) < 2:
                 continue
             if any(len(tokens & t) / len(tokens) >= 0.6 for t in targets):
-                annot = page.add_highlight_annot(pymupdf.Rect(line["bbox"]))
-                annot.set_colors(stroke=(1.0, 0.85, 0.2))
-                annot.update()
+                rects.append(pymupdf.Rect(line["bbox"]))
+    return rects
+
+
+def mark(page, rect) -> None:
+    annot = page.add_highlight_annot(rect)
+    annot.set_colors(stroke=(1.0, 0.85, 0.2))
+    annot.update()
+
+
+def _highlight(pdf, chunk: dict, query: str, page_no: int):
+    """Подсвечивает жёлтым строки страницы, на которых основан ответ; возвращает эту страницу."""
+    page = pdf[page_no - 1]
+    for rect in matched_lines(page, chunk, query):
+        mark(page, rect)
     return page
 
 

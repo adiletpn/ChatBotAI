@@ -188,10 +188,15 @@
         <div class="ev-kicker" data-i18n="evidence"></div>
         <div class="ev-name" id="evName"></div>
       </div>
-      <a class="ev-open" id="evOpen" target="_blank" data-i18n="open_doc"></a>
+      <a class="icon-btn" id="evOpen" target="_blank" rel="noopener" data-i18n-title="open_doc" aria-label="open"><svg><use href="#i-open"/></svg></a>
+      <div class="dl-wrap">
+        <button class="icon-btn" id="evDownload" type="button" data-i18n-title="download_doc" aria-label="download" aria-haspopup="menu"><svg><use href="#i-download"/></svg></button>
+        <div class="dl-menu" id="evDlMenu" role="menu" hidden></div>
+      </div>
       <button class="icon-btn" id="evClose" aria-label="close"><svg><use href="#i-close"/></svg></button>
     </div>
     <div class="ev-body">
+      <div class="ev-lang" id="evLang" hidden></div>
       <div class="ev-page" id="evPage"></div>
       <div class="ev-quote" id="evQuote"></div>
     </div>

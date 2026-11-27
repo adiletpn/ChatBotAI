@@ -27,7 +27,7 @@ const I18N = {
     upload_error: "Қате",
     sources: "Дереккөздер",
     copy: "Көшіру", copied: "Көшірілді",
-    open_doc: "Құжатты ашу",
+    open_doc: "Құжатты ашу", download_doc: "Жүктеп алу", dl_original: "Түпнұсқа", dl_txt: "Мәтін",
     llm_on: "AI моделі", llm_off: "Офлайн режим (LLM жоқ)",
     ocr_on: "OCR", ocr_off: "OCR өшірулі",
     tg: "Telegram-бот қосулы",
@@ -63,7 +63,7 @@ const I18N = {
     upload_error: "Ошибка",
     sources: "Источники",
     copy: "Копировать", copied: "Скопировано",
-    open_doc: "Открыть документ",
+    open_doc: "Открыть документ", download_doc: "Скачать", dl_original: "Оригинал", dl_txt: "Текст",
     llm_on: "AI-модель", llm_off: "Офлайн-режим (без LLM)",
     ocr_on: "OCR", ocr_off: "OCR отключён",
     tg: "Telegram-бот подключён",
@@ -99,7 +99,7 @@ const I18N = {
     upload_error: "Error",
     sources: "Sources",
     copy: "Copy", copied: "Copied",
-    open_doc: "Open document",
+    open_doc: "Open document", download_doc: "Download", dl_original: "Original", dl_txt: "Text",
     llm_on: "AI model", llm_off: "Offline mode (no LLM)",
     ocr_on: "OCR", ocr_off: "OCR disabled",
     tg: "Telegram bot connected",
@@ -625,46 +625,92 @@ async function openEvidence(chunkId, query) {
   $("#evidence").classList.remove("pdf");
   $("#scrim").classList.add("show");
   $("#evName").textContent = "…";
+  $("#evLang").hidden = true;
   $("#evPage").innerHTML = `<span class="spinner"></span>`;
   $("#evQuote").innerHTML = "";
   try {
-    const info = await api(`/api/chunk?chunk=${encodeURIComponent(chunkId)}&lang=${state.lang}`);
+    const q = encodeURIComponent(query);
+    const info = await api(`/api/chunk?chunk=${encodeURIComponent(chunkId)}&lang=${state.lang}&q=${q}`);
     if (token !== evToken) return;
     $("#evName").textContent = `${info.doc_name}${locLabel(info) ? " · " + locLabel(info) : ""}`;
     $("#evOpen").href = fileUrl(info.doc_id, info.loc);
-    $("#evQuote").innerHTML = highlightText(info.text, query);
-    if (!info.has_page) { $("#evPage").innerHTML = ""; return; }
-    const params = `chunk=${encodeURIComponent(chunkId)}&q=${encodeURIComponent(query)}`;
+    fillDownloadMenu(info);
     // У Word и других форматов номер страницы появляется только после вёрстки в PDF — спрашиваем сервер
     let page = info.page;
-    if (!page) {
+    if (info.has_page && !page) {
       try { page = (await api(`/api/evidence/page?chunk=${encodeURIComponent(chunkId)}`)).page; }
-      catch { if (token === evToken) $("#evPage").innerHTML = ""; return; }
+      catch { page = null; }
       if (token !== evToken) return;
     }
-    // «Открыть документ» — тот же PDF с подсветкой, в новой вкладке
-    $("#evOpen").href = `/api/evidence.pdf?${params}#page=${page}`;
-    if (CAN_EMBED_PDF) {
-      const frame = document.createElement("iframe");
-      frame.title = info.loc_label;
-      frame.onload = () => frame.previousElementSibling?.remove();
-      frame.src = `/api/evidence.pdf?${params}#page=${page}&view=FitH`;
-      $("#evPage").appendChild(frame);
-      $("#evidence").classList.add("pdf");
-      return;
+    const ev = { token, chunkId, query, info, page };
+    // Спросили на другом языке, чем документ: по умолчанию показываем перевод, оригинал — по кнопке
+    const target = info.translate_to;
+    if (target) {
+      $("#evLang").hidden = false;
+      $("#evLang").innerHTML = [["", L("dl_original")], [target, LANG_LABEL[target] || target]].map(([lang, label]) =>
+        `<button type="button" data-lang="${lang}">${esc(label)}</button>`).join("");
+      $("#evLang").querySelectorAll("button").forEach((b) => (b.onclick = () => showEvidence(ev, b.dataset.lang)));
     }
-    const img = new Image();
-    img.alt = info.loc_label;
-    img.onload = () => { $("#evPage").innerHTML = ""; $("#evPage").appendChild(img); };
-    img.onerror = () => { $("#evPage").innerHTML = ""; };
-    img.src = `/api/evidence.png?chunk=${encodeURIComponent(chunkId)}&q=${encodeURIComponent(query)}`;
+    showEvidence(ev, target || "");
   } catch (e) {
     $("#evPage").innerHTML = "";
     $("#evQuote").textContent = `${L("error")}: ${e.message}`;
   }
 }
 
+const LANG_LABEL = { kk: "Қазақша", ru: "Русский", en: "English" };
+
+// Показывает страницу-доказательство и цитату: в оригинале (lang = "") или в переводе на lang
+async function showEvidence(ev, lang) {
+  const { token, chunkId, query, info, page } = ev;
+  if (token !== evToken) return;
+  $("#evLang").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.lang === lang));
+  $("#evidence").classList.remove("pdf");
+  $("#evPage").innerHTML = info.has_page && page ? `<span class="spinner"></span>` : "";
+  // цитата: в переводе слова вопроса совпадают со словами текста — подсветка работает и между языками
+  if (lang) {
+    $("#evQuote").innerHTML = `<span class="spinner"></span>`;
+    api(`/api/evidence/quote?chunk=${encodeURIComponent(chunkId)}&lang=${lang}`)
+      .then((r) => { if (token === evToken) $("#evQuote").innerHTML = highlightText(r.text, query); })
+      .catch(() => { if (token === evToken) $("#evQuote").innerHTML = highlightText(info.text, query); });
+  } else {
+    $("#evQuote").innerHTML = highlightText(info.text, query);
+  }
+  if (!info.has_page || !page) return;
+  const params = `chunk=${encodeURIComponent(chunkId)}&q=${encodeURIComponent(query)}${lang ? "&lang=" + lang : ""}`;
+  const at = lang ? 1 : page;  // переведённый PDF — это одна страница-доказательство
+  // «Открыть документ» — тот же PDF с подсветкой, в новой вкладке
+  $("#evOpen").href = `/api/evidence.pdf?${params}#page=${at}`;
+  if (CAN_EMBED_PDF) {
+    const frame = document.createElement("iframe");
+    frame.title = info.loc_label;
+    frame.onload = () => frame.previousElementSibling?.remove();
+    frame.src = `/api/evidence.pdf?${params}#page=${at}&view=FitH`;
+    $("#evPage").appendChild(frame);
+    $("#evidence").classList.add("pdf");
+    return;
+  }
+  const img = new Image();
+  img.alt = info.loc_label;
+  img.onload = () => { if (token === evToken) { $("#evPage").innerHTML = ""; $("#evPage").appendChild(img); } };
+  img.onerror = () => { if (token === evToken) $("#evPage").innerHTML = ""; };
+  img.src = `/api/evidence.png?${params}`;
+}
+
+// Меню «Скачать»: оригинал или другой формат (PDF, Word, текст — у сканов это распознанный текст)
+function fillDownloadMenu(info) {
+  const label = { original: `${L("dl_original")} (${info.ext})`, pdf: "PDF", docx: "Word (.docx)", txt: `${L("dl_txt")} (.txt)` };
+  $("#evDlMenu").innerHTML = (info.formats || ["original"]).map((f) =>
+    `<a role="menuitem" href="/api/documents/${encodeURIComponent(info.doc_id)}/file?format=${f}">${esc(label[f] || f)}</a>`).join("");
+}
+
+function toggleDownloadMenu(show) {
+  const menu = $("#evDlMenu");
+  menu.hidden = show === undefined ? !menu.hidden : !show;
+}
+
 function closeEvidence() {
+  toggleDownloadMenu(false);
   $("#evidence").classList.remove("open");
   $("#scrim").classList.remove("show");
 }
@@ -1991,6 +2037,9 @@ function init() {
 
   $("#tabs").onclick = (e) => { const b = e.target.closest("button"); if (b) setView(b.dataset.view); };
   $("#evClose").onclick = closeEvidence;
+  $("#evDownload").onclick = (e) => { e.stopPropagation(); toggleDownloadMenu(); };
+  $("#evDlMenu").onclick = () => toggleDownloadMenu(false);
+  document.addEventListener("click", (e) => { if (!e.target.closest(".dl-wrap")) toggleDownloadMenu(false); });
   $("#scrim").onclick = closeEvidence;
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeEvidence(); closeSettings(); } });
   // ссылки «стр. N» в карте документа и в тесте

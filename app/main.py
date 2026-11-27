@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import compare, export, insights, llm, rag
-from . import firebase_auth, mailer, pdfview
+from . import evidence_translate, firebase_auth, mailer, pdfview
 from .chats import chats
 from .auth import COOKIE, SESSION_DAYS, AuthError, QuotaError, limiter, public_user, users
 from .guard import is_junk
@@ -46,6 +46,15 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title=settings.app_name, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=settings.web_dir), name="static")
+
+
+@app.middleware("http")
+async def no_stale_frontend(request: Request, call_next):
+    """Сайт всегда сверяет app.js/style.css с сервером — после деплоя не остаётся старая версия."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 def current_user(request: Request) -> dict | None:
@@ -396,12 +405,31 @@ async def delete_document(doc_id: str, request: Request):
 
 
 @app.get("/api/documents/{doc_id}/file")
-async def document_file(doc_id: str, request: Request):
+async def document_file(doc_id: str, request: Request, format: str = "original"):
+    """Скачать документ: оригинал или в выбранном формате — PDF, Word, текст (у сканов — после OCR)."""
     doc = store.get(doc_id, owner_of(request))
     if not doc:
         raise HTTPException(404, "Документ не найден")
-    return FileResponse(store.file_path(doc), filename=doc["name"],
-                        content_disposition_type="inline")
+    if format not in pdfview.FORMATS:
+        raise HTTPException(400, "Неизвестный формат")
+    try:
+        got = await asyncio.to_thread(pdfview.download, doc, format)
+    except Exception:  # noqa: BLE001
+        log.exception("Не удалось подготовить %s в формате %s", doc["name"], format)
+        got = None
+    if not got:
+        raise HTTPException(422, "Не удалось подготовить файл в этом формате")
+    body, name, mime = got
+    if isinstance(body, Path):
+        return FileResponse(body, filename=name, media_type=mime)  # скачиванием (attachment)
+    return Response(body, media_type=mime, headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+
+
+# Что браузер умеет показать сам; всё остальное текстовое отдаём как text/plain — откроется, а не скачается.
+# HTML тоже как текст: чужой HTML на нашем домене — дыра (XSS).
+VIEW_AS_IS = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+              ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp"}
 
 
 @app.get("/api/documents/{doc_id}/view")
@@ -412,7 +440,11 @@ async def document_view(doc_id: str, request: Request):
         raise HTTPException(404, "Документ не найден")
     path = await asyncio.to_thread(pdfview.pdf_path, doc) if pdfview.supported(doc) else None
     if not path:
-        return FileResponse(store.file_path(doc), filename=doc["name"], content_disposition_type="inline")
+        media = VIEW_AS_IS.get(doc["ext"], "text/plain; charset=utf-8")
+        if doc["ext"] in (".tif", ".tiff"):  # TIFF браузеры не показывают — пусть скачается
+            return FileResponse(store.file_path(doc), filename=doc["name"])
+        return FileResponse(store.file_path(doc), media_type=media, filename=doc["name"],
+                            content_disposition_type="inline", headers={"X-Content-Type-Options": "nosniff"})
     return FileResponse(path, media_type="application/pdf", filename=Path(doc["name"]).stem + ".pdf",
                         content_disposition_type="inline")
 
@@ -515,7 +547,7 @@ async def document_cards(doc_id: str, request: Request, lang: str = "ru", n: int
 
 
 @app.get("/api/chunk")
-async def chunk_info(chunk: str, request: Request, lang: str = "ru"):
+async def chunk_info(chunk: str, request: Request, lang: str = "ru", q: str = ""):
     found = store.get_chunk(chunk)
     doc = store.get(found["doc_id"], owner_of(request)) if found else None
     if not doc:
@@ -526,6 +558,9 @@ async def chunk_info(chunk: str, request: Request, lang: str = "ru"):
         "has_page": pdfview.supported(doc) and (doc["ext"] != ".pdf" or found["loc"].get("type") == "page"),
         # у PDF страница известна сразу; у Word и др. — только после вёрстки, её даёт /api/evidence/page
         "page": found["loc"]["value"] if doc["ext"] == ".pdf" and found["loc"].get("type") == "page" else None,
+        "formats": pdfview.formats(doc), "ext": doc["ext"],
+        # спросили на другом языке, чем документ, — доказательство можно показать переводом
+        "translate_to": evidence_translate.target_lang(doc, q[:2000]),
     }
 
 
@@ -543,26 +578,34 @@ async def evidence_page(chunk: str, request: Request):
 
 
 @app.get("/api/evidence.png")
-async def evidence(chunk: str, request: Request, q: str = ""):
-    """Страница PDF с подсветкой строк-доказательств."""
+async def evidence(chunk: str, request: Request, q: str = "", lang: str = ""):
+    """Страница PDF с подсветкой строк-доказательств (lang — переведённая страница)."""
     found = store.get_chunk(chunk)
     doc = store.get(found["doc_id"], owner_of(request)) if found else None
     if not doc:
         raise HTTPException(404, "Фрагмент не найден")
-    png = await asyncio.to_thread(insights.render_evidence, doc, found, q[:2000])
+    if _wants_translation(doc, lang):
+        pdf = await evidence_translate.translated_page(doc, found, q[:2000], lang)
+        png = await asyncio.to_thread(_first_page_png, pdf) if pdf else None
+    else:
+        png = await asyncio.to_thread(insights.render_evidence, doc, found, q[:2000])
     if not png:
         raise HTTPException(404, "Для этого формата нет изображения страницы")
     return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.get("/api/evidence.pdf")
-async def evidence_pdf(chunk: str, request: Request, q: str = ""):
-    """Сам PDF-документ с подсветкой строк-доказательств — открывается в панели на нужной странице."""
+async def evidence_pdf(chunk: str, request: Request, q: str = "", lang: str = ""):
+    """Сам PDF-документ с подсветкой строк-доказательств — открывается в панели на нужной странице.
+    С lang — одна страница-доказательство, переведённая на язык вопроса."""
     found = store.get_chunk(chunk)
     doc = store.get(found["doc_id"], owner_of(request)) if found else None
     if not doc:
         raise HTTPException(404, "Фрагмент не найден")
-    pdf = await asyncio.to_thread(insights.evidence_pdf, doc, found, q[:2000])
+    if _wants_translation(doc, lang):
+        pdf = await evidence_translate.translated_page(doc, found, q[:2000], lang)
+    else:
+        pdf = await asyncio.to_thread(insights.evidence_pdf, doc, found, q[:2000])
     if not pdf:
         raise HTTPException(404, "Для этого формата нет PDF-вида")
     name = quote(Path(doc["name"]).stem + " — доказательство.pdf")
@@ -570,6 +613,29 @@ async def evidence_pdf(chunk: str, request: Request, q: str = ""):
         "Cache-Control": "private, max-age=3600",
         "Content-Disposition": f"inline; filename*=UTF-8''{name}",
     })
+
+
+def _wants_translation(doc: dict, lang: str) -> bool:
+    return lang in ("kk", "ru", "en") and lang != doc.get("lang") and settings.llm_enabled
+
+
+def _first_page_png(pdf: bytes) -> bytes:
+    import pymupdf
+
+    with pymupdf.open(stream=pdf, filetype="pdf") as d:
+        return d[0].get_pixmap(dpi=110).tobytes("png")
+
+
+@app.get("/api/evidence/quote")
+async def evidence_quote(chunk: str, request: Request, lang: str):
+    """Текст фрагмента-доказательства в переводе на язык вопроса."""
+    found = store.get_chunk(chunk)
+    doc = store.get(found["doc_id"], owner_of(request)) if found else None
+    if not doc:
+        raise HTTPException(404, "Фрагмент не найден")
+    if not _wants_translation(doc, lang):
+        return {"text": found["text"]}
+    return {"text": await evidence_translate.translated_quote(doc, found, lang)}
 
 
 class AskRequest(BaseModel):
