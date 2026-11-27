@@ -78,13 +78,19 @@ async def _translate(texts: list[str], lang: str) -> list[str]:
     return out
 
 
-def target_lang(doc: dict, query: str) -> str | None:
-    """На какой язык переводить доказательство: язык вопроса/ответа, если он не совпадает с языком документа."""
+def target_lang(doc: dict, query: str, ui: str | None = None) -> str | None:
+    """На какой язык переводить доказательство: язык интерфейса (настройки сайта), а если его нет —
+    язык вопроса/ответа. None — если он совпадает с языком документа."""
     from .lang import detect_lang
 
-    if not query.strip() or not settings.llm_enabled:
+    if not settings.llm_enabled:
         return None
-    lang = detect_lang(query)
+    if ui in LANG_NAMES:
+        lang = ui
+    elif query.strip():
+        lang = detect_lang(query)
+    else:
+        return None
     return lang if lang in LANG_NAMES and lang != doc.get("lang") else None
 
 
@@ -164,6 +170,9 @@ def _render(path, page_no: int, chunk: dict, query: str, blocks: list[dict], tra
         below = [o["bbox"][1] for j, o in enumerate(blocks) if j != i and o["bbox"][1] >= b["bbox"][3] - 1
                  and o["bbox"][0] < rect.x1 and o["bbox"][2] > rect.x0]
         rect.y1 = max(rect.y1, min(below, default=page.rect.y1 - 20) - 2)
+        # однострочный заголовок: рамка оригинала впритык — HTML-строке нужно чуть больше места,
+        # иначе заголовок ужимается в 1,5 раза и тянет за собой общий масштаб страницы
+        rect.y1 = max(rect.y1, rect.y0 + b["size"] * 1.5)
         rects.append(rect)
 
     def html_of(b, text, k):

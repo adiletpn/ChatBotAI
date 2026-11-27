@@ -559,8 +559,8 @@ async def chunk_info(chunk: str, request: Request, lang: str = "ru", q: str = ""
         # у PDF страница известна сразу; у Word и др. — только после вёрстки, её даёт /api/evidence/page
         "page": found["loc"]["value"] if doc["ext"] == ".pdf" and found["loc"].get("type") == "page" else None,
         "formats": pdfview.formats(doc), "ext": doc["ext"],
-        # спросили на другом языке, чем документ, — доказательство можно показать переводом
-        "translate_to": evidence_translate.target_lang(doc, q[:2000]),
+        # язык сайта (или вопроса) не совпадает с языком документа — доказательство показываем переводом
+        "translate_to": evidence_translate.target_lang(doc, q[:2000], ui=lang),
     }
 
 
