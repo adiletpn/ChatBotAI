@@ -685,7 +685,7 @@ async function showEvidence(ev, lang) {
     const frame = document.createElement("iframe");
     frame.title = info.loc_label;
     frame.onload = () => frame.previousElementSibling?.remove();
-    frame.src = `/api/evidence.pdf?${params}#page=${at}&view=FitH`;
+    frame.src = `/api/evidence.pdf?${params}#page=${at}&view=FitH&navpanes=0`;  // без колонки миниатюр — больше места странице
     $("#evPage").appendChild(frame);
     $("#evidence").classList.add("pdf");
     return;
