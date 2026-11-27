@@ -611,10 +611,14 @@ function highlightText(text, query) {
   return parts.map((p, i) => (best > 0 && scores[i] >= Math.max(1, best * 0.5) ? `<mark>${esc(p)}</mark>` : esc(p))).join(" ");
 }
 
+// Встроенный просмотрщик PDF есть в браузерах компьютера; на телефонах его нет — там показываем картинку страницы
+const CAN_EMBED_PDF = navigator.pdfViewerEnabled === true && !matchMedia("(pointer: coarse)").matches;
+
 async function openEvidence(chunkId, query) {
   if (!chunkId) return;
   query = (query || "").slice(0, 400);
   $("#evidence").classList.add("open");
+  $("#evidence").classList.remove("pdf");
   $("#scrim").classList.add("show");
   $("#evName").textContent = "…";
   $("#evPage").innerHTML = `<span class="spinner"></span>`;
@@ -625,6 +629,18 @@ async function openEvidence(chunkId, query) {
     $("#evOpen").href = fileUrl(info.doc_id, info.loc);
     $("#evQuote").innerHTML = highlightText(info.text, query);
     if (!info.has_page) { $("#evPage").innerHTML = ""; return; }
+    const params = `chunk=${encodeURIComponent(chunkId)}&q=${encodeURIComponent(query)}`;
+    // «Открыть документ» — тот же PDF с подсветкой, в новой вкладке
+    $("#evOpen").href = `/api/evidence.pdf?${params}#page=${info.loc.value}`;
+    if (CAN_EMBED_PDF) {
+      const frame = document.createElement("iframe");
+      frame.title = info.loc_label;
+      frame.onload = () => frame.previousElementSibling?.remove();
+      frame.src = `/api/evidence.pdf?${params}#page=${info.loc.value}&view=FitH`;
+      $("#evPage").appendChild(frame);
+      $("#evidence").classList.add("pdf");
+      return;
+    }
     const img = new Image();
     img.alt = info.loc_label;
     img.onload = () => { $("#evPage").innerHTML = ""; $("#evPage").appendChild(img); };

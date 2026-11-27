@@ -525,6 +525,23 @@ async def evidence(chunk: str, request: Request, q: str = ""):
     return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
+@app.get("/api/evidence.pdf")
+async def evidence_pdf(chunk: str, request: Request, q: str = ""):
+    """Сам PDF-документ с подсветкой строк-доказательств — открывается в панели на нужной странице."""
+    found = store.get_chunk(chunk)
+    doc = store.get(found["doc_id"], owner_of(request)) if found else None
+    if not doc:
+        raise HTTPException(404, "Фрагмент не найден")
+    pdf = await asyncio.to_thread(insights.evidence_pdf, doc, found, q[:2000])
+    if not pdf:
+        raise HTTPException(404, "Доказательство в PDF есть только для PDF-документов")
+    name = quote(Path(doc["name"]).stem + " — доказательство.pdf")
+    return Response(pdf, media_type="application/pdf", headers={
+        "Cache-Control": "private, max-age=3600",
+        "Content-Disposition": f"inline; filename*=UTF-8''{name}",
+    })
+
+
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     doc_ids: list[str] | None = None

@@ -231,6 +231,11 @@ async def main() -> None:
     check("страница с подсветкой", r.status_code == 200 and r.content[:4] == b"\x89PNG")
     r = stranger.get(f"/api/evidence.png?chunk={chunk_id}")
     check("чужая страница недоступна", r.status_code == 404)
+    r = client.get(f"/api/evidence.pdf?chunk={chunk_id}&q=Жамбыл облысы")
+    check("доказательство в PDF", r.status_code == 200 and r.content[:5] == b"%PDF-"
+          and b"/Highlight" in r.content and r.headers["content-type"] == "application/pdf")
+    r = stranger.get(f"/api/evidence.pdf?chunk={chunk_id}")
+    check("чужой PDF-доказательство недоступен", r.status_code == 404)
     client.delete(f"/api/documents/{pdf_id}", headers=headers)
     r = client.get(f"/api/documents/{doc_id}/file")
     check("скачивание оригинала", r.status_code == 200 and len(r.content) > 1000)

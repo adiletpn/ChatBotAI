@@ -343,24 +343,45 @@ def _key_lines(chunk_text: str, query: str) -> list[set[str]]:
     return [tokens for score, tokens in scored if score >= max(1, best * 0.5)]
 
 
+def _has_page(doc: dict, chunk: dict) -> bool:
+    return doc["ext"] == ".pdf" and chunk["loc"].get("type") == "page"
+
+
+def _highlight(pdf, chunk: dict, query: str):
+    """Подсвечивает жёлтым строки страницы, на которых основан ответ; возвращает эту страницу."""
+    import pymupdf
+
+    page = pdf[int(chunk["loc"]["value"]) - 1]
+    targets = _key_lines(chunk["text"], query)
+    for block in page.get_text("dict").get("blocks", []):
+        for line in block.get("lines", []):
+            line_text = "".join(span["text"] for span in line.get("spans", []))
+            tokens = set(tokenize(line_text))
+            if len(tokens) < 2:
+                continue
+            if any(len(tokens & t) / len(tokens) >= 0.6 for t in targets):
+                annot = page.add_highlight_annot(pymupdf.Rect(line["bbox"]))
+                annot.set_colors(stroke=(1.0, 0.85, 0.2))
+                annot.update()
+    return page
+
+
 def render_evidence(doc: dict, chunk: dict, query: str) -> bytes | None:
-    """PNG страницы PDF с жёлтой подсветкой строк, на которых основан ответ."""
-    if doc["ext"] != ".pdf" or chunk["loc"].get("type") != "page":
+    """PNG страницы PDF с подсветкой — для телефонов, где браузер не умеет показывать PDF внутри страницы."""
+    if not _has_page(doc, chunk):
         return None
     import pymupdf
 
-    targets = _key_lines(chunk["text"], query)
     with pymupdf.open(store.file_path(doc)) as pdf:
-        page = pdf[int(chunk["loc"]["value"]) - 1]
-        data = page.get_text("dict")
-        for block in data.get("blocks", []):
-            for line in block.get("lines", []):
-                line_text = "".join(span["text"] for span in line.get("spans", []))
-                tokens = set(tokenize(line_text))
-                if len(tokens) < 2:
-                    continue
-                if any(len(tokens & t) / len(tokens) >= 0.6 for t in targets):
-                    annot = page.add_highlight_annot(pymupdf.Rect(line["bbox"]))
-                    annot.set_colors(stroke=(1.0, 0.85, 0.2))
-                    annot.update()
-        return page.get_pixmap(dpi=110).tobytes("png")
+        return _highlight(pdf, chunk, query).get_pixmap(dpi=110).tobytes("png")
+
+
+def evidence_pdf(doc: dict, chunk: dict, query: str) -> bytes | None:
+    """Весь PDF-документ с подсвеченными строками-доказательствами на нужной странице."""
+    if not _has_page(doc, chunk):
+        return None
+    import pymupdf
+
+    with pymupdf.open(store.file_path(doc)) as pdf:
+        _highlight(pdf, chunk, query)
+        return pdf.tobytes(garbage=1, deflate=True)
