@@ -606,7 +606,7 @@ async def evidence(chunk: str, request: Request, q: str = "", lang: str = ""):
         png = await asyncio.to_thread(insights.render_evidence, doc, found, q[:2000])
     if not png:
         raise HTTPException(404, "Для этого формата нет изображения страницы")
-    return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+    return Response(png, media_type="image/png", headers={"Cache-Control": "private, no-cache"})
 
 
 @app.get("/api/evidence.pdf")
@@ -625,7 +625,7 @@ async def evidence_pdf(chunk: str, request: Request, q: str = "", lang: str = ""
         raise HTTPException(404, "Для этого формата нет PDF-вида")
     name = quote(Path(doc["name"]).stem + " — доказательство.pdf")
     return Response(pdf, media_type="application/pdf", headers={
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": "private, no-cache",
         "Content-Disposition": f"inline; filename*=UTF-8''{name}",
     })
 
