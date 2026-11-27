@@ -189,10 +189,18 @@ def _render(path, page_no: int, chunk: dict, query: str, blocks: list[dict], tra
     scratch.close()
     k = max(0.6, scales[len(scales) // 10])  # общий масштаб для страницы: шрифт не «скачет» от блока к блоку
 
+    to_mark = []
     for b, text, on, rect in zip(blocks, translated, lit, rects):
         spare, _scale = page.insert_htmlbox(rect, html_of(b, text, k), css=css, archive=archive, scale_low=0)
-        if on:  # подсветка — только по высоте текста, без пустого места под ним
-            insights.mark(page, pymupdf.Rect(rect.x0, rect.y0, rect.x1, rect.y1 - max(0, spare)))
+        if on:
+            to_mark.append(pymupdf.Rect(rect.x0, rect.y0, rect.x1, rect.y1 - max(0, spare)))
+    # подсветка — по самим строкам переведённого текста, как в оригинале, а не плашкой на весь блок
+    for area in to_mark:
+        for blk in page.get_text("dict", clip=area).get("blocks", []):
+            for line in blk.get("lines", []):
+                box = pymupdf.Rect(line["bbox"])
+                if "".join(sp["text"] for sp in line.get("spans", [])).strip() and area.contains(box.tl + (1, 1)):
+                    insights.mark(page, box)
     out.subset_fonts()  # шрифт встраивается в каждый блок — оставляем один набор нужных букв
     data = out.tobytes(garbage=4, deflate=True)
     out.close()
