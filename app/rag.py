@@ -23,6 +23,7 @@ from . import llm
 from .chunker import chunk_pages, split_sentences
 from .config import settings
 from .lang import LANG_NAMES, detect_lang, format_loc, t
+from .guard import GREETINGS, is_overview
 from .parsers import IMAGE_EXT, parse_file
 from .retriever import tokenize
 from .semantic import semantic
@@ -153,9 +154,13 @@ def _with_neighbors(hits: list[tuple[dict, float]], all_chunks: list[dict], limi
     return list(selected.values())
 
 
-def _order(chunks: list[dict], doc_order: list[str]) -> list[dict]:
+def _order(chunks: list[dict], hits: list[tuple[dict, float]], doc_order: list[str]) -> list[dict]:
+    """Сначала найденные фрагменты по релевантности, затем остальные по порядку документа.
+    Модели часто «сдаются» на первых нерелевантных фрагментах и отвечают «не нашёл», не дочитав до нужного."""
     rank = {doc_id: i for i, doc_id in enumerate(doc_order)}
-    return sorted(chunks, key=lambda c: (rank.get(c["doc_id"], 0), c["idx"]))
+    hit_rank = {c["id"]: i for i, (c, _) in enumerate(hits)}
+    return sorted(chunks, key=lambda c: (0, hit_rank[c["id"]], 0) if c["id"] in hit_rank
+                  else (1, rank.get(c["doc_id"], 0), c["idx"]))
 
 
 def _source(n: int, chunk: dict, score: float, lang: str) -> dict:
@@ -241,6 +246,11 @@ async def answer_stream(question: str, owner: str, session_key: str,
         yield {"type": "done", "cited": [], "lang": lang}
         return
 
+    if is_overview(question):  # «hi», «tell me», «о чём документ?» — отвечаем пересказом, а не «не найдено»
+        async for event in _overview(question, docs, session_key, lang, prefs):
+            yield event
+        return
+
     allowed = {d["id"] for d in docs}
     all_chunks = store.doc_chunks(allowed)
     past = history.get(session_key)
@@ -266,7 +276,7 @@ async def answer_stream(question: str, owner: str, session_key: str,
         context = _with_neighbors(hits, all_chunks, top_k + 3)
     else:
         context = all_chunks[:top_k]  # ничего не нашли — даём начало документов
-    context = _order(context, [d["id"] for d in docs])
+    context = _order(context, hits, [d["id"] for d in docs])
 
     scores = {c["id"]: s for c, s in hits}
     sources = [_source(i, chunk, scores.get(chunk["id"], 0.0), lang) for i, chunk in enumerate(context, start=1)]
@@ -446,6 +456,29 @@ def _parse_json(text: str) -> dict | None:
         return json.loads(text[start:end + 1])
     except json.JSONDecodeError:
         return None
+
+
+async def _overview(question: str, docs: list[dict], session_key: str, lang: str, prefs: dict) -> AsyncIterator[dict]:
+    """Краткий пересказ документов + готовые вопросы — ответ на приветствие или общую просьбу."""
+    yield {"type": "status", "step": "write"}
+    greeting = any(w in GREETINGS for w in re.findall(r"[^\W\d_]+", question.lower()))
+    parts = [t("overview_hi" if greeting else "overview", lang)]
+    questions: list[str] = []
+    for doc in docs[:3]:
+        summary = await summarize(doc, lang)
+        parts.append(f"**{doc['name']}** — {summary['summary']}" if len(docs) > 1 else summary["summary"])
+        questions += [q for q in summary.get("questions", []) if q not in questions]
+    questions = questions[:4]
+    chips = prefs.get("suggestions", True) and questions
+    if questions:
+        ask = t("overview_ask", lang)
+        parts.append(ask if chips else ask + "\n" + "\n".join(f"- {q}" for q in questions))
+    text = "\n\n".join(parts)
+    yield {"type": "delta", "text": text}
+    history.add(session_key, question, text)
+    if chips:
+        yield {"type": "followups", "items": questions}
+    yield {"type": "done", "cited": [], "lang": lang}
 
 
 async def summarize(doc: dict, lang: str) -> dict:

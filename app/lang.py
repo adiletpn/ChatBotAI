@@ -35,6 +35,21 @@ STRINGS = {
         "ru": "Пока не загружено ни одного документа. Сначала загрузите PDF, DOCX или другой документ, затем задайте вопрос.",
         "en": "No documents uploaded yet. Please upload a PDF, DOCX or another document first, then ask your question.",
     },
+    "overview_hi": {
+        "kk": "Сәлем! Құжатыңыз туралы қысқаша:",
+        "ru": "Привет! Вот кратко, о чём ваш документ:",
+        "en": "Hi! Here is a short overview of your document:",
+    },
+    "overview": {
+        "kk": "Құжатыңыз туралы қысқаша:",
+        "ru": "Вот кратко, о чём ваш документ:",
+        "en": "Here is a short overview of your document:",
+    },
+    "overview_ask": {
+        "kk": "Не білгіңіз келеді? Мысалы, сұраңыз:",
+        "ru": "Что хотите узнать? Например, спросите:",
+        "en": "What would you like to know? For example, ask:",
+    },
     "not_found": {
         "kk": "Кешіріңіз, жүктелген құжаттардан бұл сұраққа жауап таба алмадым.",
         "ru": "К сожалению, в загруженных документах не нашлось ответа на этот вопрос.",
