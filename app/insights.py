@@ -12,7 +12,7 @@ import math
 import random
 import re
 
-from . import llm
+from . import llm, pdfview
 from .chunker import split_sentences
 from .config import settings
 from .lang import LANG_NAMES, format_loc
@@ -344,14 +344,16 @@ def _key_lines(chunk_text: str, query: str) -> list[set[str]]:
 
 
 def _has_page(doc: dict, chunk: dict) -> bool:
-    return doc["ext"] == ".pdf" and chunk["loc"].get("type") == "page"
+    if doc["ext"] == ".pdf":
+        return chunk["loc"].get("type") == "page"
+    return pdfview.supported(doc)
 
 
-def _highlight(pdf, chunk: dict, query: str):
+def _highlight(pdf, chunk: dict, query: str, page_no: int):
     """Подсвечивает жёлтым строки страницы, на которых основан ответ; возвращает эту страницу."""
     import pymupdf
 
-    page = pdf[int(chunk["loc"]["value"]) - 1]
+    page = pdf[page_no - 1]
     targets = _key_lines(chunk["text"], query)
     for block in page.get_text("dict").get("blocks", []):
         for line in block.get("lines", []):
@@ -368,20 +370,34 @@ def _highlight(pdf, chunk: dict, query: str):
 
 def render_evidence(doc: dict, chunk: dict, query: str) -> bytes | None:
     """PNG страницы PDF с подсветкой — для телефонов, где браузер не умеет показывать PDF внутри страницы."""
-    if not _has_page(doc, chunk):
+    path = pdfview.pdf_path(doc) if _has_page(doc, chunk) else None
+    if not path:
         return None
     import pymupdf
 
-    with pymupdf.open(store.file_path(doc)) as pdf:
-        return _highlight(pdf, chunk, query).get_pixmap(dpi=110).tobytes("png")
+    with pymupdf.open(path) as pdf:
+        page = _highlight(pdf, chunk, query, pdfview.find_page(doc, chunk, pdf))
+        return page.get_pixmap(dpi=110).tobytes("png")
+
+
+def evidence_page(doc: dict, chunk: dict) -> int | None:
+    """Номер страницы PDF-вида, на которой лежит фрагмент (для не-PDF — после конвертации)."""
+    path = pdfview.pdf_path(doc) if _has_page(doc, chunk) else None
+    if not path:
+        return None
+    import pymupdf
+
+    with pymupdf.open(path) as pdf:
+        return pdfview.find_page(doc, chunk, pdf)
 
 
 def evidence_pdf(doc: dict, chunk: dict, query: str) -> bytes | None:
-    """Весь PDF-документ с подсвеченными строками-доказательствами на нужной странице."""
-    if not _has_page(doc, chunk):
+    """Весь документ в PDF с подсвеченными строками-доказательствами на нужной странице."""
+    path = pdfview.pdf_path(doc) if _has_page(doc, chunk) else None
+    if not path:
         return None
     import pymupdf
 
-    with pymupdf.open(store.file_path(doc)) as pdf:
-        _highlight(pdf, chunk, query)
+    with pymupdf.open(path) as pdf:
+        _highlight(pdf, chunk, query, pdfview.find_page(doc, chunk, pdf))
         return pdf.tobytes(garbage=1, deflate=True)

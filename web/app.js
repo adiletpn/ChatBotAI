@@ -386,7 +386,8 @@ function extClass(ext) {
 }
 
 function fileUrl(docId, loc) {
-  let url = `/api/documents/${docId}/file`;
+  // /view открывает документ в браузере: Word, PowerPoint, Excel — как PDF, а не скачиванием
+  let url = `/api/documents/${docId}/view`;
   if (loc && loc.type === "page") url += `#page=${loc.value}`;
   return url;
 }
@@ -614,8 +615,11 @@ function highlightText(text, query) {
 // Встроенный просмотрщик PDF есть в браузерах компьютера; на телефонах его нет — там показываем картинку страницы
 const CAN_EMBED_PDF = navigator.pdfViewerEnabled === true && !matchMedia("(pointer: coarse)").matches;
 
+let evToken = 0;  // какое «доказательство» открыто последним — старые ответы сервера игнорируем
+
 async function openEvidence(chunkId, query) {
   if (!chunkId) return;
+  const token = ++evToken;
   query = (query || "").slice(0, 400);
   $("#evidence").classList.add("open");
   $("#evidence").classList.remove("pdf");
@@ -625,18 +629,26 @@ async function openEvidence(chunkId, query) {
   $("#evQuote").innerHTML = "";
   try {
     const info = await api(`/api/chunk?chunk=${encodeURIComponent(chunkId)}&lang=${state.lang}`);
+    if (token !== evToken) return;
     $("#evName").textContent = `${info.doc_name}${locLabel(info) ? " · " + locLabel(info) : ""}`;
     $("#evOpen").href = fileUrl(info.doc_id, info.loc);
     $("#evQuote").innerHTML = highlightText(info.text, query);
     if (!info.has_page) { $("#evPage").innerHTML = ""; return; }
     const params = `chunk=${encodeURIComponent(chunkId)}&q=${encodeURIComponent(query)}`;
+    // У Word и других форматов номер страницы появляется только после вёрстки в PDF — спрашиваем сервер
+    let page = info.page;
+    if (!page) {
+      try { page = (await api(`/api/evidence/page?chunk=${encodeURIComponent(chunkId)}`)).page; }
+      catch { if (token === evToken) $("#evPage").innerHTML = ""; return; }
+      if (token !== evToken) return;
+    }
     // «Открыть документ» — тот же PDF с подсветкой, в новой вкладке
-    $("#evOpen").href = `/api/evidence.pdf?${params}#page=${info.loc.value}`;
+    $("#evOpen").href = `/api/evidence.pdf?${params}#page=${page}`;
     if (CAN_EMBED_PDF) {
       const frame = document.createElement("iframe");
       frame.title = info.loc_label;
       frame.onload = () => frame.previousElementSibling?.remove();
-      frame.src = `/api/evidence.pdf?${params}#page=${info.loc.value}&view=FitH`;
+      frame.src = `/api/evidence.pdf?${params}#page=${page}&view=FitH`;
       $("#evPage").appendChild(frame);
       $("#evidence").classList.add("pdf");
       return;

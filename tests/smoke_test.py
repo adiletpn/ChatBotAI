@@ -237,6 +237,29 @@ async def main() -> None:
     r = stranger.get(f"/api/evidence.pdf?chunk={chunk_id}")
     check("чужой PDF-доказательство недоступен", r.status_code == 404)
     client.delete(f"/api/documents/{pdf_id}", headers=headers)
+    from app import pdfview
+    if pdfview.SOFFICE:  # Word → настоящая страница PDF с подсветкой (нужен LibreOffice)
+        import pymupdf
+        from app.store import store as _store
+        wchunk = next(c for c in _store.doc_chunks({doc_id}) if "24" in c["text"])
+        info = client.get(f"/api/chunk?chunk={wchunk['id']}").json()
+        check("Word: есть страница-доказательство", info["has_page"] and info["page"] is None)
+        r = client.get(f"/api/evidence/page?chunk={wchunk['id']}")
+        page = r.json().get("page") if r.status_code == 200 else None
+        check("Word: найдена страница фрагмента", bool(page), page)
+        r = client.get(f"/api/evidence.pdf?chunk={wchunk['id']}&q=каска 24 месяца")
+        ok = r.status_code == 200 and r.content[:5] == b"%PDF-"
+        if ok:
+            pdf = pymupdf.open(stream=r.content, filetype="pdf")
+            ok = any(a.type[1] == "Highlight" for a in pdf[page - 1].annots())
+        check("Word: PDF с подсветкой на этой странице", ok)
+        r = client.get(f"/api/documents/{doc_id}/view")
+        check("Word открывается в браузере как PDF", r.status_code == 200
+              and r.headers["content-type"] == "application/pdf"
+              and r.headers["content-disposition"].startswith("inline"))
+        check("Word: чужой не видит", stranger.get(f"/api/evidence/page?chunk={wchunk['id']}").status_code == 404)
+    else:
+        print("  ⏭  LibreOffice не найден — проверки Word→PDF пропущены")
     r = client.get(f"/api/documents/{doc_id}/file")
     check("скачивание оригинала", r.status_code == 200 and len(r.content) > 1000)
     r = stranger.get(f"/api/documents/{doc_id}/file")
@@ -245,6 +268,7 @@ async def main() -> None:
     check("неподдерживаемый формат", "error" in r.json()[0])
     r = client.delete(f"/api/documents/{doc_id}", headers=headers)
     check("удаление", r.status_code == 200 and client.get("/api/documents", headers=headers).json() == [])
+    check("удаление убирает PDF-вид", not (settings.data_dir / "pdfcache" / f"{doc_id}.pdf").exists())
 
     print("Лимиты и бессмысленные запросы:")
     from app.guard import is_junk

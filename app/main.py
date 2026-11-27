@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import compare, export, insights, llm, rag
-from . import firebase_auth, mailer
+from . import firebase_auth, mailer, pdfview
 from .chats import chats
 from .auth import COOKIE, SESSION_DAYS, AuthError, QuotaError, limiter, public_user, users
 from .guard import is_junk
@@ -377,6 +377,8 @@ async def upload(request: Request, files: list[UploadFile] = File(...)):
         try:
             doc = await asyncio.to_thread(rag.ingest, owner, name, data)
             results.append(public(doc))
+            # Word/PowerPoint/Excel заранее верстаем в PDF — первое «доказательство» откроется без ожидания
+            asyncio.get_running_loop().run_in_executor(None, pdfview.warm, doc)
         except UnsupportedFormat as exc:
             results.append({"name": name, "error": str(exc)})
         except Exception as exc:  # noqa: BLE001
@@ -399,6 +401,19 @@ async def document_file(doc_id: str, request: Request):
     if not doc:
         raise HTTPException(404, "Документ не найден")
     return FileResponse(store.file_path(doc), filename=doc["name"],
+                        content_disposition_type="inline")
+
+
+@app.get("/api/documents/{doc_id}/view")
+async def document_view(doc_id: str, request: Request):
+    """Открыть документ в браузере: Word/PowerPoint/Excel — как PDF, остальное — как есть (без скачивания)."""
+    doc = store.get(doc_id, owner_of(request))
+    if not doc:
+        raise HTTPException(404, "Документ не найден")
+    path = await asyncio.to_thread(pdfview.pdf_path, doc) if pdfview.supported(doc) else None
+    if not path:
+        return FileResponse(store.file_path(doc), filename=doc["name"], content_disposition_type="inline")
+    return FileResponse(path, media_type="application/pdf", filename=Path(doc["name"]).stem + ".pdf",
                         content_disposition_type="inline")
 
 
@@ -508,8 +523,23 @@ async def chunk_info(chunk: str, request: Request, lang: str = "ru"):
     return {
         "chunk_id": found["id"], "doc_id": doc["id"], "doc_name": doc["name"], "text": found["text"],
         "loc": found["loc"], "loc_label": format_loc(found["loc"], _lang(lang)),
-        "has_page": doc["ext"] == ".pdf" and found["loc"].get("type") == "page",
+        "has_page": pdfview.supported(doc) and (doc["ext"] != ".pdf" or found["loc"].get("type") == "page"),
+        # у PDF страница известна сразу; у Word и др. — только после вёрстки, её даёт /api/evidence/page
+        "page": found["loc"]["value"] if doc["ext"] == ".pdf" and found["loc"].get("type") == "page" else None,
     }
+
+
+@app.get("/api/evidence/page")
+async def evidence_page(chunk: str, request: Request):
+    """На какой странице PDF-вида лежит фрагмент (для Word, PowerPoint, Excel)."""
+    found = store.get_chunk(chunk)
+    doc = store.get(found["doc_id"], owner_of(request)) if found else None
+    if not doc:
+        raise HTTPException(404, "Фрагмент не найден")
+    page = await asyncio.to_thread(insights.evidence_page, doc, found)
+    if not page:
+        raise HTTPException(404, "Для этого формата нет страницы")
+    return {"page": page}
 
 
 @app.get("/api/evidence.png")
@@ -534,7 +564,7 @@ async def evidence_pdf(chunk: str, request: Request, q: str = ""):
         raise HTTPException(404, "Фрагмент не найден")
     pdf = await asyncio.to_thread(insights.evidence_pdf, doc, found, q[:2000])
     if not pdf:
-        raise HTTPException(404, "Доказательство в PDF есть только для PDF-документов")
+        raise HTTPException(404, "Для этого формата нет PDF-вида")
     name = quote(Path(doc["name"]).stem + " — доказательство.pdf")
     return Response(pdf, media_type="application/pdf", headers={
         "Cache-Control": "private, max-age=3600",

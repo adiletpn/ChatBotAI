@@ -108,6 +108,7 @@ class DocumentStore:
             self.index.build(self.chunks)
             self._save()
         self.file_path(doc).unlink(missing_ok=True)
+        (settings.data_dir / "pdfcache" / f"{doc_id}.pdf").unlink(missing_ok=True)  # PDF-вид (app/pdfview.py)
 
     def delete_owner(self, owner: str) -> int:
         ids = [d["id"] for d in self.list(owner)]
