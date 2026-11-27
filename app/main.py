@@ -73,10 +73,25 @@ def public(doc: dict) -> dict:
     return {k: v for k, v in doc.items() if k not in ("owner", "summary", "cache")}
 
 
+def _versioned_index() -> str:
+    """index.html с отпечатком версии у app.js/style.css: после деплоя адрес меняется — браузер не возьмёт
+    старый скрипт из кэша (иначе кнопки ведут по старым адресам: «открыть» скачивает, перевод не включается)."""
+    import hashlib
+
+    html_text = (settings.web_dir / "index.html").read_text(encoding="utf-8")
+    for name in ("app.js", "style.css"):
+        digest = hashlib.sha1((settings.web_dir / name).read_bytes()).hexdigest()[:10]
+        html_text = html_text.replace(f'"/static/{name}"', f'"/static/{name}?v={digest}"')
+    return html_text
+
+
+INDEX_HTML = _versioned_index()
+
+
 @app.get("/")
 async def index():
     # главную видно и без входа; любые данные и действия требуют аккаунта (API отвечает 401)
-    return FileResponse(settings.web_dir / "index.html")
+    return Response(INDEX_HTML, media_type="text/html; charset=utf-8")
 
 
 @app.get("/login")
